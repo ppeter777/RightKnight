@@ -38,6 +38,10 @@ class DirectRelationEventServiceTest {
 
         var report = new DirectRelationEventService(analyses, candidates).assess(17L);
         assertEquals(List.of(1, 2, 3), report.candidates().stream().map(DirectRelationEventService.Candidate::pvRank).toList());
+        assertEquals(Status.AVAILABLE, report.pinsBefore().status());
+        assertEquals(Status.AVAILABLE, report.played().pins().status());
+        assertEquals(Status.AVAILABLE, report.candidates().getFirst().events().pins().tactics().status());
+        assertEquals(Status.MISSING_DATA, report.candidates().get(2).events().pins().status());
         var first = report.candidates().getFirst().events();
         assertEquals(Status.AVAILABLE, first.status());
         assertEquals("c3b1", first.moveUci());

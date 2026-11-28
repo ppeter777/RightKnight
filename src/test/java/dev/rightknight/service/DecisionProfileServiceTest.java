@@ -16,6 +16,7 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
@@ -102,6 +103,48 @@ class DecisionProfileServiceTest {
         var invalid = service.exportGame(game.getId(), run.getId(), 1).orElseThrow();
         assertEquals(1, invalid.metadata().invalidInputCount());
         assertTrue(invalid.positions().getFirst().decision().issues().stream().anyMatch(i -> i.code() == IssueCode.INVALID_INPUT));
+    }
+
+    @Test
+    void game54ExportsThePlayedCastleAndAllFiveStoredBranchesAtWindowOne() {
+        var game = new GameEntity();
+        game.setId(UUID.randomUUID().toString());
+        games.save(game);
+        String fen = "r1bqk2r/pp2nppp/2n1p3/1BPpP3/1b6/2N2N2/PPP2PPP/R1BQK2R b KQkq - 4 7";
+        var move = move(game, 14, "e8g8", fen, null);
+        move.setMoveNumber(7);
+        moves.save(move);
+        var run = run(game);
+        var analysis = new GameMoveAnalysisEntity();
+        analysis.setGameAnalysis(run);
+        analysis.setGameMove(move);
+        var ucis = List.of("b4c5", "c8d7", "e8g8", "h7h6", "a7a6");
+        var alternatives = new ArrayList<EngineCandidate>();
+        for (int i = 0; i < ucis.size(); i++) alternatives.add(candidate(i + 1, ucis.get(i), 20 - i));
+        var saved = persistence.save(analysis, alternatives, null);
+
+        var report = service.exportGame(game.getId(), run.getId(), 1).orElseThrow();
+        var row = report.positions().getFirst();
+        var decision = row.decision();
+        assertEquals("decision-export-v2", report.metadata().exportSchemaVersion());
+        assertEquals(DecisionProfile.VERSION, decision.schemaVersion());
+        assertEquals(DirectRelationEventCalculator.MODEL_VERSION, report.metadata().eventRulesVersion());
+        assertEquals(3, decision.root().pins().pins().size());
+        assertEquals(ucis, decision.candidateEvidence().stream().map(CandidateEvidence::moveUci).toList());
+        assertEquals(row.played().playedEvents(), decision.candidateEvidence().get(2).events());
+        var castle = row.played().playedEvents().pins().changes().stream()
+                .filter(c -> c.removal() == PinEvents.Removal.REAR_MOVED).findFirst().orElseThrow();
+        assertEquals("e8", castle.before().rear().id());
+        var bishopCapture = decision.candidateEvidence().getFirst().events().pins().changes().stream()
+                .filter(c -> c.removal() == PinEvents.Removal.PINNER_MOVED).findFirst().orElseThrow();
+        assertEquals("b4", bishopCapture.before().pinner().id());
+        assertTrue(decision.candidateEvidence().get(3).events().pins().changes().isEmpty());
+
+        saved.setPlayedAttackDelta(null);
+        analyses.save(saved);
+        var historical = service.exportGame(game.getId(), run.getId(), 1).orElseThrow().positions().getFirst();
+        assertEquals(decision, historical.decision());
+        assertEquals(DirectRelationEvents.Status.MISSING_DATA, historical.played().playedEvents().pins().status());
     }
 
     private GameAnalysisEntity run(GameEntity game) {

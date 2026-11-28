@@ -2,6 +2,7 @@ package dev.rightknight.service;
 
 import dev.rightknight.analysis.DirectRelationEventCalculator;
 import dev.rightknight.analysis.DirectRelationEvents;
+import dev.rightknight.analysis.PinEvents;
 import dev.rightknight.repository.GameMoveAnalysisCandidateRepository;
 import dev.rightknight.repository.GameMoveAnalysisRepository;
 import lombok.RequiredArgsConstructor;
@@ -15,11 +16,13 @@ import java.util.List;
 public class DirectRelationEventService {
     private final GameMoveAnalysisRepository analyses;
     private final GameMoveAnalysisCandidateRepository candidates;
-    private final DirectRelationEventCalculator calculator = new DirectRelationEventCalculator();
 
     public record Candidate(int pvRank, DirectRelationEvents events) {}
-    public record Report(DirectRelationEvents played, List<Candidate> candidates) {
-        public Report { candidates = List.copyOf(candidates); }
+    public record Report(PinEvents.Position pinsBefore, DirectRelationEvents played, List<Candidate> candidates) {
+        public Report {
+            if (pinsBefore == null) pinsBefore = PinEvents.Position.unavailable(DirectRelationEvents.Status.MISSING_DATA);
+            candidates = List.copyOf(candidates);
+        }
     }
 
     @Transactional(readOnly = true)
@@ -27,11 +30,12 @@ public class DirectRelationEventService {
         var analysis = analyses.findById(analysisId)
                 .orElseThrow(() -> new IllegalArgumentException("Unknown move analysis: " + analysisId));
         var root = analysis.getAttackSnapshotBefore();
-        var played = calculator.calculate(analysis.getGameMove().getUci(), root, analysis.getPlayedAttackDelta());
+        var graph = DirectRelationEventCalculator.at(root, analysis.getGameMove().getFenBefore());
+        var played = graph.calculate(analysis.getGameMove().getUci(), analysis.getPlayedAttackDelta());
         var alternatives = candidates.findByGameMoveAnalysis_IdOrderByPvRankAsc(analysisId).stream()
                 .map(candidate -> new Candidate(candidate.getPvRank(),
-                        calculator.calculate(candidate.getMoveUci(), root, candidate.getAttackDelta())))
+                        graph.calculate(candidate.getMoveUci(), candidate.getAttackDelta())))
                 .toList();
-        return new Report(played, alternatives);
+        return new Report(graph.pins(), played, alternatives);
     }
 }

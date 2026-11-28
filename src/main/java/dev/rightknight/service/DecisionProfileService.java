@@ -27,7 +27,6 @@ public class DecisionProfileService {
     private final GameMoveAnalysisRepository analyses;
     private final GameMoveAnalysisCandidateRepository candidates;
     private final ComplexityAssessmentCalculator complexity;
-    private final DirectRelationEventCalculator events = new DirectRelationEventCalculator();
     private final String revision;
 
     public DecisionProfileService(GameAnalysisRepository runs, GameMoveRepository moves,
@@ -59,8 +58,10 @@ public class DecisionProfileService {
             var analysis = byMove.get(move.getId());
             var alternatives = analysis == null ? List.<GameMoveAnalysisCandidateEntity>of()
                     : byAnalysis.getOrDefault(analysis.getId(), List.of());
-            var decision = profile(gameId, run, move, previous, analysis, alternatives, topPvLimit);
-            var played = played(move, analysis);
+            var graph = DirectRelationEventCalculator.at(analysis == null ? null : analysis.getAttackSnapshotBefore(),
+                    move.getFenBefore());
+            var decision = profile(gameId, run, move, previous, analysis, alternatives, topPvLimit, graph);
+            var played = played(move, analysis, graph);
             rows.add(new DecisionDiagnosticRow(decision, played));
             if (analysis == null) missing++;
             if (decision.issues().stream().anyMatch(i -> i.code() == INVALID_INPUT)
@@ -71,7 +72,7 @@ public class DecisionProfileService {
         List<DiagnosticIssue> issues = new ArrayList<>();
         if (revision == null) issues.add(new DiagnosticIssue(UNKNOWN_VERSION, "exporterGitRevision", "Ревизия сборки не указана."));
         if (run.getCompletedAt() == null) issues.add(new DiagnosticIssue(UNFINISHED_RUN, "runCompletedAt", "Время завершения запуска отсутствует."));
-        var metadata = new ExportMetadata("decision-export-v1", Instant.now(), gameId, runId, run.getEngineName(),
+        var metadata = new ExportMetadata("decision-export-v2", Instant.now(), gameId, runId, run.getEngineName(),
                 run.getRequestedDepth(), run.getMultiPv(), run.getThreads(), run.getCreatedAt(), run.getCompletedAt(),
                 revision, DirectRelationEventCalculator.MODEL_VERSION, "ROOT_SIDE_TO_MOVE", topPvLimit,
                 ADVANTAGE_CP, POLICY, gameMoves.size(), rows.size(), rows.size() - missing, missing, invalid, issues);
@@ -80,12 +81,12 @@ public class DecisionProfileService {
 
     private DecisionProfile profile(String gameId, GameAnalysisEntity run, GameMoveEntity move,
             GameMoveEntity previous, GameMoveAnalysisEntity analysis, List<GameMoveAnalysisCandidateEntity> alternatives,
-            int limit) {
+            int limit, DirectRelationEventCalculator.Position graph) {
         List<DiagnosticIssue> issues = new ArrayList<>();
         var history = previousMove(move, previous, issues);
         String side = sideToMove(move, issues);
         var root = new RootPosition(move.getId(), move.getPly(), move.getMoveNumber(), move.getFenBefore(),
-                side, history, metrics(analysis));
+                side, history, metrics(analysis), graph.pins());
         if (analysis == null) {
             issues.add(new DiagnosticIssue(MISSING_MOVE_ANALYSIS, "assessment", "Для полухода " + move.getPly() + " нет анализа в выбранном запуске."));
             return new DecisionProfile(DecisionProfile.VERSION, root, new SourceRef(gameId, run.getId(), null, null, null),
@@ -118,7 +119,7 @@ public class DecisionProfileService {
                 var delta = candidate.getAttackDelta();
                 evidence.add(new CandidateEvidence(candidate.getId(), candidate.getPvRank(), candidate.getMoveUci(),
                         candidate.getPvUci(), candidate.getSelectiveDepth(), delta == null ? null : delta.schemaVersion(),
-                        events.calculate(candidate.getMoveUci(), snapshot, delta)));
+                        graph.calculate(candidate.getMoveUci(), delta)));
                 if (delta == null) issues.add(new DiagnosticIssue(UNKNOWN_VERSION, "candidateEvidence[" + i + "].attackDeltaSchemaVersion",
                         "Дельта графа кандидата не сохранена."));
             }
@@ -162,7 +163,8 @@ public class DecisionProfileService {
                 a.getCheckMovesCount(), a.getPromotionMovesCount(), a.getRecaptureMovesCount());
     }
 
-    private PlayedObservation played(GameMoveEntity move, GameMoveAnalysisEntity a) {
+    private PlayedObservation played(GameMoveEntity move, GameMoveAnalysisEntity a,
+                                     DirectRelationEventCalculator.Position graph) {
         List<DiagnosticIssue> issues = new ArrayList<>();
         var loss = a == null ? null : a.getLossCp();
         LossCategory category = LossCategory.UNKNOWN;
@@ -174,7 +176,7 @@ public class DecisionProfileService {
                 a == null ? null : a.getBestMateIn(), a == null ? null : a.getPlayedMoveEvalCp(),
                 a == null ? null : a.getPlayedMoveMateIn(), loss, category, move.getClockBeforeMs(), move.getClockAfterMs(),
                 move.getMoveTimeMs(), delta == null ? null : delta.schemaVersion(),
-                events.calculate(move.getUci(), a == null ? null : a.getAttackSnapshotBefore(), delta),
+                graph.calculate(move.getUci(), delta),
                 a == null ? null : "STORED_MOVE_ANALYSIS", POLICY, issues);
     }
 }
