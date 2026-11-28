@@ -50,9 +50,7 @@ public record ComplexityExplanations(String version, int advantageThresholdCp,
         var recaptures = candidates.stream().filter(c -> Boolean.TRUE.equals(recapture(c))).toList();
         var unknownRecaptures = candidates.stream().filter(c -> recapture(c) == null).toList();
         Integer legalRecaptures = analysis.getRecaptureMovesCount();
-        if (legalRecaptures != null && recaptures.size() > legalRecaptures) {
-            throw new IllegalArgumentException("Observed recaptures exceed legal recapture count");
-        }
+        validateRecaptureCount(legalRecaptures, recaptures.size());
         Boolean recapturesComplete = legalRecaptures == null || analysis.getPreviousMoveCapture() == null
                 || !unknownRecaptures.isEmpty() ? null : recaptures.size() == legalRecaptures;
         List<Explanation> output = new ArrayList<>();
@@ -102,6 +100,12 @@ public record ComplexityExplanations(String version, int advantageThresholdCp,
                 legalRecaptures, recapturesComplete, ranks(recaptures),
                 ranks(recaptures.stream().filter(c -> Boolean.TRUE.equals(c.acceptable())).toList()),
                 ranks(unknownRecaptures), ranks(accepted), ranks(active), ranks(advantageous), output);
+    }
+
+    public static void validateRecaptureCount(Integer legalRecaptures, long observed) {
+        if (legalRecaptures != null && observed > legalRecaptures) {
+            throw new IllegalArgumentException("Observed recaptures exceed legal recapture count");
+        }
     }
 
     private static Boolean recapture(CandidateAssessment candidate) {

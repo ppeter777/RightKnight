@@ -17,7 +17,7 @@ import static com.github.bhlangonijr.chesslib.PieceType.*;
 import static dev.rightknight.analysis.DirectRelationEvents.Status.*;
 import static dev.rightknight.model.attack.AttackSnapshot.RelationKind.*;
 
-final class PinEventCalculator {
+public final class PinEventCalculator {
     private enum Ray {
         N(0, 1), NE(1, 1), E(1, 0), SE(1, -1), S(0, -1), SW(-1, -1), W(-1, 0), NW(-1, 1);
         final int dx, dy;
@@ -40,7 +40,7 @@ final class PinEventCalculator {
         }
     }
 
-    static Position before(AttackSnapshot root) {
+    public static Position before(AttackSnapshot root) {
         if (root == null) return Position.unavailable(MISSING_DATA);
         if (root.schemaVersion() < 1 || root.schemaVersion() > 3) return Position.unavailable(INCOMPATIBLE_DATA);
         return position(root, root.pieces(), root.relations());

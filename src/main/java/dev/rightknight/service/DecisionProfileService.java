@@ -18,6 +18,7 @@ import java.util.stream.Collectors;
 import static dev.rightknight.analysis.DecisionProfile.IssueCode.*;
 
 @Service
+@Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
 public class DecisionProfileService {
     private static final LossPolicy POLICY = LossPolicy.v2();
     private static final int ADVANTAGE_CP = 100;
@@ -40,21 +41,32 @@ public class DecisionProfileService {
         this.revision = revision.isBlank() ? null : revision;
     }
 
-    @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
     public Optional<GameDecisionDiagnosticReport> exportGame(String gameId, long runId, int topPvLimit) {
+        return exportGame(gameId, runId, topPvLimit, null);
+    }
+
+    public Optional<GameDecisionDiagnosticReport> exportGame(String gameId, long runId, int topPvLimit, Set<Integer> plies) {
+        if (plies != null && (plies.isEmpty() || plies.stream().anyMatch(p -> p == null || p < 1)))
+            throw new IllegalArgumentException("plies must contain positive ply numbers");
         if (topPvLimit <= 0) throw new IllegalArgumentException("topPvLimit must be positive");
         var selected = runs.findByIdAndGame_Id(runId, gameId);
         if (selected.isEmpty()) return Optional.empty();
         var run = selected.get();
         var gameMoves = moves.findByGame_IdOrderByPlyAsc(gameId);
-        var byMove = analyses.findByGameAnalysis_Id(runId).stream()
-                .collect(Collectors.toMap(a -> a.getGameMove().getId(), Function.identity()));
-        var byAnalysis = candidates.findByGameMoveAnalysis_GameAnalysis_IdOrderByPvRankAsc(runId).stream()
-                .collect(Collectors.groupingBy(c -> c.getGameMoveAnalysis().getId()));
+        if (plies != null && !gameMoves.stream().map(GameMoveEntity::getPly).collect(Collectors.toSet()).containsAll(plies))
+            return Optional.empty();
+        var selectedAnalyses = plies == null ? analyses.findByGameAnalysis_Id(runId)
+                : analyses.findForPlies(runId, plies);
+        var selectedCandidates = plies == null ? candidates.findByGameMoveAnalysis_GameAnalysis_IdOrderByPvRankAsc(runId)
+                : candidates.findForPlies(runId, plies);
+        var byMove = selectedAnalyses.stream().collect(Collectors.toMap(a -> a.getGameMove().getId(), Function.identity()));
+        var byAnalysis = selectedCandidates.stream().collect(Collectors.groupingBy(c -> c.getGameMoveAnalysis().getId()));
         List<DecisionDiagnosticRow> rows = new ArrayList<>();
-        GameMoveEntity previous = null;
         int missing = 0, invalid = 0;
-        for (var move : gameMoves) {
+        for (int i = 0; i < gameMoves.size(); i++) {
+            var move = gameMoves.get(i);
+            if (plies != null && !plies.contains(move.getPly())) continue;
+            var previous = i == 0 ? null : gameMoves.get(i - 1);
             var analysis = byMove.get(move.getId());
             var alternatives = analysis == null ? List.<GameMoveAnalysisCandidateEntity>of()
                     : byAnalysis.getOrDefault(analysis.getId(), List.of());
@@ -66,19 +78,90 @@ public class DecisionProfileService {
             var played = played(move, analysis, graph, playedPv);
             rows.add(new DecisionDiagnosticRow(decision, played));
             if (analysis == null) missing++;
-            if (decision.issues().stream().anyMatch(i -> i.code() == INVALID_INPUT)
-                    || played.issues().stream().anyMatch(i -> i.code() == INVALID_INPUT)) invalid++;
-            previous = move;
+            if (decision.issues().stream().anyMatch(issue -> issue.code() == INVALID_INPUT)
+                    || played.issues().stream().anyMatch(issue -> issue.code() == INVALID_INPUT)) invalid++;
         }
 
-        List<DiagnosticIssue> issues = new ArrayList<>();
-        if (revision == null) issues.add(new DiagnosticIssue(UNKNOWN_VERSION, "exporterGitRevision", "Ревизия сборки не указана."));
-        if (run.getCompletedAt() == null) issues.add(new DiagnosticIssue(UNFINISHED_RUN, "runCompletedAt", "Время завершения запуска отсутствует."));
         var metadata = new ExportMetadata("decision-export-v3", Instant.now(), gameId, runId, run.getEngineName(),
                 run.getRequestedDepth(), run.getMultiPv(), run.getThreads(), run.getCreatedAt(), run.getCompletedAt(),
                 revision, DirectRelationEventCalculator.MODEL_VERSION, "ROOT_SIDE_TO_MOVE", topPvLimit,
-                ADVANTAGE_CP, POLICY, gameMoves.size(), rows.size(), rows.size() - missing, missing, invalid, issues);
+                ADVANTAGE_CP, POLICY, gameMoves.size(), rows.size(), rows.size() - missing, missing, invalid, runIssues(run));
         return Optional.of(new GameDecisionDiagnosticReport(metadata, rows));
+    }
+
+    private List<DiagnosticIssue> runIssues(GameAnalysisEntity run) {
+        List<DiagnosticIssue> issues = new ArrayList<>();
+        if (revision == null) issues.add(new DiagnosticIssue(UNKNOWN_VERSION, "exporterGitRevision", "Ревизия сборки не указана."));
+        if (run.getCompletedAt() == null) issues.add(new DiagnosticIssue(UNFINISHED_RUN, "runCompletedAt", "Время завершения запуска отсутствует."));
+        return issues;
+    }
+
+    public Optional<GameDecisionIndex> exportIndex(String gameId, long runId) {
+        var selected = runs.findByIdAndGame_Id(runId, gameId);
+        if (selected.isEmpty()) return Optional.empty();
+        var run = selected.get();
+        var gameMoves = moves.findByGame_IdOrderByPlyAsc(gameId);
+        var byMove = analyses.findIndexRoots(runId).stream()
+                .collect(Collectors.toMap(GameMoveAnalysisRepository.IndexRoot::getMoveId, Function.identity()));
+        var byAnalysis = candidates.findIndexScores(runId).stream()
+                .collect(Collectors.groupingBy(GameMoveAnalysisCandidateRepository.IndexScore::getAnalysisId));
+        var rows = new ArrayList<GameDecisionIndex.Position>();
+        GameMoveEntity previous = null;
+        for (var move : gameMoves) {
+            var root = byMove.get(move.getId());
+            var alternatives = root == null ? List.<GameMoveAnalysisCandidateRepository.IndexScore>of()
+                    : byAnalysis.getOrDefault(root.getAnalysisId(), List.of());
+            rows.add(indexPosition(move, previous, root, alternatives, run.getMultiPv()));
+            previous = move;
+        }
+        var metadata = new GameDecisionIndex.Metadata("decision-index-v1", Instant.now(), gameId, runId,
+                run.getEngineName(), run.getRequestedDepth(), run.getMultiPv(), run.getCompletedAt(), revision,
+                ComplexityAssessmentCalculator.MODEL_VERSION, DirectRelationEventCalculator.MODEL_VERSION,
+                POLICY, rows.size(), runIssues(run));
+        return Optional.of(new GameDecisionIndex(metadata, rows));
+    }
+
+    private static GameDecisionIndex.Position indexPosition(GameMoveEntity move, GameMoveEntity previous,
+            GameMoveAnalysisRepository.IndexRoot root, List<GameMoveAnalysisCandidateRepository.IndexScore> alternatives,
+            Integer requestedMultiPv) {
+        List<DiagnosticIssue> issues = new ArrayList<>();
+        previousMove(move, previous, issues);
+        String side = sideToMove(move, issues);
+        var snapshot = root == null ? null : root.getSnapshot();
+        var pins = PinEventCalculator.before(snapshot);
+        var codes = issues.stream().map(DiagnosticIssue::code).collect(Collectors.toCollection(LinkedHashSet::new));
+        CandidateScores<?> scores = null;
+        if (root == null) {
+            codes.add(MISSING_MOVE_ANALYSIS);
+        } else {
+            if (root.getAttackFeaturesVersion() == null || snapshot == null) codes.add(UNKNOWN_VERSION);
+            if (canAssess(issues)) {
+                try {
+                    PositionComplexityCalculator.validateCounts(root.getLegalMovesCount(), root.getCaptureMovesCount(),
+                            root.getRecaptureMovesCount(), root.getPreviousMoveCapture());
+                    for (var c : alternatives) {
+                        MoveFeatureClassifier.validateRecapture(c.getCapture(), c.getRecapture(), root.getPreviousMoveCapture());
+                    }
+                    long recaptures = alternatives.stream().filter(c -> Boolean.TRUE.equals(c.getRecapture())).count();
+                    ComplexityExplanations.validateRecaptureCount(root.getRecaptureMovesCount(), recaptures);
+                    scores = CandidateScores.compare(root.getLegalMovesCount(), alternatives, move.getFenBefore(), requestedMultiPv, POLICY);
+                    if (alternatives.stream().anyMatch(c -> !c.getDeltaStored())) codes.add(UNKNOWN_VERSION);
+                } catch (IllegalArgumentException ex) {
+                    codes.add(INVALID_INPUT);
+                }
+            }
+        }
+        return new GameDecisionIndex.Position(move.getPly(), move.getMoveNumber(), side, move.getFenBefore(),
+                root == null ? null : root.getLegalMovesCount(), root == null ? null : root.getInCheck(),
+                scores == null ? null : alternatives.size(), scores == null ? null : scores.acceptable(),
+                scores == null ? null : scores.gap(), scores == null ? null : scores.complete(),
+                pins.status(), pins.status() == DirectRelationEvents.Status.AVAILABLE ? pins.pins().size() : null,
+                LineAccessCalculator.rootStatus(snapshot), List.copyOf(codes),
+                scores == null ? null : scores.unknownReasons(), scores == null ? null : scores.gapReasons());
+    }
+
+    private static boolean canAssess(List<DiagnosticIssue> issues) {
+        return issues.stream().noneMatch(i -> i.code() == INVALID_INPUT || i.code() == INCONSISTENT_HISTORY);
     }
 
     private DecisionProfile profile(String gameId, GameAnalysisEntity run, GameMoveEntity move,
@@ -104,7 +187,7 @@ public class DecisionProfileService {
 
         ComplexityAssessment assessment = null;
         List<CandidateEvidence> evidence = new ArrayList<>();
-        if (issues.stream().noneMatch(i -> i.code() == INVALID_INPUT || i.code() == INCONSISTENT_HISTORY)) {
+        if (canAssess(issues)) {
             try {
                 assessment = complexity.calculate(analysis, alternatives, move.getFenBefore(), run.getMultiPv(), limit, POLICY, ADVANTAGE_CP);
             } catch (IllegalArgumentException ex) {

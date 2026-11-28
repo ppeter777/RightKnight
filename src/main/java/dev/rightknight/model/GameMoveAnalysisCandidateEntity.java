@@ -1,5 +1,6 @@
 package dev.rightknight.model;
 
+import dev.rightknight.analysis.CandidateScores;
 import dev.rightknight.engine.ScoreBound;
 import jakarta.persistence.*;
 import dev.rightknight.model.attack.AttackDelta;
@@ -17,7 +18,7 @@ import org.hibernate.type.SqlTypes;
 })
 @Getter
 @Setter
-public class GameMoveAnalysisCandidateEntity {
+public class GameMoveAnalysisCandidateEntity implements CandidateScores.Input {
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
