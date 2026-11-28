@@ -25,6 +25,10 @@ final class BatteryEventCalculator {
             return new BatterySupport(raysFor(before, square, side, oldPieces), afterRays(square, side, newPieces));
         }
 
+        List<BatteryRay> beforeRays(String square, Side side, Map<String, PieceState> pieces) {
+            return raysFor(before, square, side, pieces);
+        }
+
         List<BatteryRay> afterRays(String square, Side side, Map<String, PieceState> pieces) {
             return raysFor(after, square, side, pieces);
         }

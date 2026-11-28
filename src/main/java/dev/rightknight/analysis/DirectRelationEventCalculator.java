@@ -19,7 +19,7 @@ import static dev.rightknight.model.attack.AttackSnapshot.RelationKind.ATTACK;
 import static dev.rightknight.model.attack.AttackSnapshot.RelationKind.DEFENCE;
 
 public final class DirectRelationEventCalculator {
-    public static final String MODEL_VERSION = "direct-relation-events-v1";
+    public static final String MODEL_VERSION = "direct-relation-events-v2";
     private static final Pattern UCI = Pattern.compile("[a-h][1-8][a-h][1-8][qrbn]?");
 
     private record Incoming(String targetId, RelationKind kind) {}
@@ -35,6 +35,34 @@ public final class DirectRelationEventCalculator {
     }
 
     public DirectRelationEvents calculate(String moveUci, AttackSnapshot root, AttackDelta delta) {
+        return at(root, null).calculate(moveUci, delta);
+    }
+
+    public static Position at(AttackSnapshot root, String fenBefore) {
+        return new Position(root, fenBefore);
+    }
+
+    /** Shared by played and every candidate. Each branch still starts at the same root. */
+    public static final class Position {
+        private final AttackSnapshot root;
+        private final PinEvents.Position pins;
+        private final PinTactics tactics;
+
+        private Position(AttackSnapshot root, String fenBefore) {
+            this.root = root;
+            pins = PinEventCalculator.before(root);
+            tactics = new PinTactics(fenBefore, root);
+        }
+
+        public PinEvents.Position pins() { return pins; }
+
+        public DirectRelationEvents calculate(String moveUci, AttackDelta delta) {
+            return events(moveUci, root, delta, pins, tactics);
+        }
+    }
+
+    private static DirectRelationEvents events(String moveUci, AttackSnapshot root, AttackDelta delta,
+                                              PinEvents.Position pins, PinTactics tactics) {
         var status = inputStatus(moveUci, root, delta);
         if (status != Status.AVAILABLE) {
             return new DirectRelationEvents(moveUci, status, List.of(), List.of());
@@ -95,7 +123,8 @@ public final class DirectRelationEventCalculator {
                 new UndefendedPieceEvents(threatStatus, threats),
                 ValuableAttackEvents.calculate(root, delta, after), new MovedIntoAttackEvents(threatStatus, landings),
                 discovered, ForkEvents.calculate(root, direct, after, batteries),
-                CombinedAttackEvents.calculate(from, after, direct, discovered));
+                CombinedAttackEvents.calculate(from, after, direct, discovered),
+                PinEventCalculator.changes(root, pins, tactics, delta, after, batteries));
     }
 
     private static Map<Incoming, List<String>> incoming(List<Relation> relations) {
