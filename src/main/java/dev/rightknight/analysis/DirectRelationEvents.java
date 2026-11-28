@@ -13,8 +13,9 @@ public record DirectRelationEvents(String moveUci, Status status, List<RelationK
                                    List<TargetChange> targets, BatteryEvents batteries, SquareControlEvents squareControl,
                                    UndefendedPieceEvents undefendedPieces, ValuableAttackEvents valuableAttacks,
                                    MovedIntoAttackEvents movedIntoAttack, DiscoveredAttackEvents discoveredAttacks,
-                                   ForkEvents forks, CombinedAttackEvents combinedAttacks, PinEvents pins) {
+                                   ForkEvents forks, CombinedAttackEvents combinedAttacks, PinEvents pins, LineAccess lineAccess) {
     public DirectRelationEvents {
+        if (lineAccess == null) lineAccess = LineAccess.unavailable(status == Status.INCOMPATIBLE_DATA ? status : Status.MISSING_DATA);
         if (pins == null) pins = PinEvents.unavailable(status == Status.INCOMPATIBLE_DATA ? status : Status.MISSING_DATA);
         if (undefendedPieces == null) {
             undefendedPieces = new UndefendedPieceEvents(
@@ -102,7 +103,7 @@ public record DirectRelationEvents(String moveUci, Status status, List<RelationK
                                 MovedIntoAttackEvents movedIntoAttack, DiscoveredAttackEvents discoveredAttacks,
                                 ForkEvents forks, CombinedAttackEvents combinedAttacks) {
         this(moveUci, status, calculatedKinds, targets, batteries, squareControl, undefendedPieces, valuableAttacks,
-                movedIntoAttack, discoveredAttacks, forks, combinedAttacks, null);
+                movedIntoAttack, discoveredAttacks, forks, combinedAttacks, null, null);
     }
 
     public enum Status { AVAILABLE, MISSING_DATA, INCOMPATIBLE_DATA }
