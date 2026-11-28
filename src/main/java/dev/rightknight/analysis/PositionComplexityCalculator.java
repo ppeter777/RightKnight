@@ -50,7 +50,7 @@ public class PositionComplexityCalculator {
         return captures > recaptures;
     }
 
-    private static void validateCounts(Integer legalMoves, Integer captures,
+    public static void validateCounts(Integer legalMoves, Integer captures,
                                        Integer recaptures, Boolean previousCapture) {
         if (captures != null && (captures < 0 || legalMoves != null && captures > legalMoves)) {
             throw new IllegalArgumentException("Captures must be between zero and legal moves");

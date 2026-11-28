@@ -51,10 +51,7 @@ public class MoveFeatureClassifier {
                                                  Boolean promotion, List<AttackTarget> targets,
                                                  Boolean previousMoveCapture, Piece movingPieceAfter,
                                                  ValuableAttackEvents graphAttacks) {
-        if (Boolean.TRUE.equals(recapture)
-                && (Boolean.FALSE.equals(capture) || Boolean.FALSE.equals(previousMoveCapture))) {
-            throw new IllegalArgumentException("Recapture contradicts capture or previous-move flags");
-        }
+        validateRecapture(capture, recapture, previousMoveCapture);
         var categories = EnumSet.noneOf(CandidateMoveCategory.class);
         var unknown = EnumSet.noneOf(CandidateMoveCategory.class);
         classify(CAPTURE, capture, categories, unknown);
@@ -76,6 +73,13 @@ public class MoveFeatureClassifier {
         classify(NEW_ATTACK_ON_MORE_VALUABLE_PIECE, moreValuable, categories, unknown);
         classify(NEW_PAWN_ATTACK_ON_PIECE, pawnAttack, categories, unknown);
         return new CandidateMoveClassification(categories, unknown);
+    }
+
+    public static void validateRecapture(Boolean capture, Boolean recapture, Boolean previousMoveCapture) {
+        if (Boolean.TRUE.equals(recapture)
+                && (Boolean.FALSE.equals(capture) || Boolean.FALSE.equals(previousMoveCapture))) {
+            throw new IllegalArgumentException("Recapture contradicts capture or previous-move flags");
+        }
     }
 
     private static Boolean legacyValuableAttack(List<AttackTarget> targets, Piece movingPieceAfter) {

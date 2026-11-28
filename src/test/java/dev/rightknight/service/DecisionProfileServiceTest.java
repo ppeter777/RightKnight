@@ -19,6 +19,7 @@ import org.springframework.transaction.annotation.Transactional;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.*;
 
@@ -83,6 +84,37 @@ class DecisionProfileServiceTest {
         assertEquals(decision.candidateEvidence(), expanded.candidateEvidence());
         assertEquals(decision.assessment().explanations(), expanded.assessment().explanations());
 
+        statistics.clear();
+        var selected = service.exportGame(game.getId(), run.getId(), 1, Set.of(2)).orElseThrow();
+        // The only heavy records in this run belong to ply 1.
+        assertEquals(0, statistics.getEntityStatistics(GameMoveAnalysisEntity.class.getName()).getLoadCount());
+        assertEquals(0, statistics.getEntityStatistics(GameMoveAnalysisCandidateEntity.class.getName()).getLoadCount());
+        assertEquals(List.of(report.positions().getLast()), selected.positions());
+        assertEquals(2, selected.metadata().importedMoveCount());
+        assertEquals(1, selected.metadata().exportedPositionCount());
+        assertEquals(1, selected.metadata().missingAnalysisCount());
+        assertTrue(service.exportGame(game.getId(), run.getId(), 1, Set.of(1, 77)).isEmpty());
+
+        statistics.clear();
+        var index = service.exportIndex(game.getId(), run.getId()).orElseThrow();
+        assertEquals(4, statistics.getPrepareStatementCount());
+        assertEquals(0, statistics.getEntityStatistics(GameMoveAnalysisEntity.class.getName()).getLoadCount());
+        assertEquals(0, statistics.getEntityStatistics(GameMoveAnalysisCandidateEntity.class.getName()).getLoadCount());
+        assertEquals(2, index.metadata().importedMoveCount());
+        var summary = index.positions().getFirst();
+        assertEquals(decision.assessment().analyzedCandidateCount(), summary.observed());
+        assertEquals(decision.assessment().acceptableCandidateCount(), summary.acceptable());
+        assertEquals(decision.assessment().bestSecondGapCp(), summary.bestSecondGapCp());
+        assertEquals(decision.assessment().candidateSetComplete(), summary.candidateSetComplete());
+        assertEquals(decision.assessment().unknownReasons(), summary.unknownReasons());
+        assertEquals(decision.assessment().gapUnknownReasons(), summary.gapUnknownReasons());
+        assertEquals(decision.root().pins().pins().size(), summary.pinCount());
+        assertEquals(decision.root().lineAccess().status(), summary.lineAccessStatus());
+        assertEquals(List.of(IssueCode.MISSING_MOVE_ANALYSIS), index.positions().getLast().issues());
+        assertNull(index.positions().getLast().pinCount());
+        assertNull(index.positions().getLast().acceptable());
+        assertTrue(service.exportIndex("some-other-game", run.getId()).isEmpty());
+
         first.setUci("c2c4");
         first.setMoveTimeMs(12345L);
         first.setClockAfterMs(10000L);
@@ -95,14 +127,42 @@ class DecisionProfileServiceTest {
         games.save(game);
         var changed = service.exportGame(game.getId(), run.getId(), 1).orElseThrow().positions().getFirst();
         assertEquals(decision, changed.decision());
+        assertEquals(summary, service.exportIndex(game.getId(), run.getId()).orElseThrow().positions().getFirst());
         assertEquals(LossCategory.CRITICAL_BLUNDER, changed.played().lossCategory());
         assertEquals(DirectRelationEvents.Status.MISSING_DATA, changed.played().playedEvents().status());
 
         a.setLegalMovesCount(19);
         analyses.save(a);
         var invalid = service.exportGame(game.getId(), run.getId(), 1).orElseThrow();
+        var invalidIndex = service.exportIndex(game.getId(), run.getId()).orElseThrow().positions().getFirst();
+        assertTrue(invalidIndex.issues().contains(IssueCode.INVALID_INPUT));
+        assertNull(invalidIndex.acceptable());
         assertEquals(1, invalid.metadata().invalidInputCount());
         assertTrue(invalid.positions().getFirst().decision().issues().stream().anyMatch(i -> i.code() == IssueCode.INVALID_INPUT));
+    }
+
+    @Test
+    void sparseSelectionPreservesHistoryAtImportGapsAndInconsistentTransitions() {
+        var game = new GameEntity();
+        game.setId(UUID.randomUUID().toString());
+        games.save(game);
+        var run = run(game);
+        String white = "8/6k1/8/8/8/8/6K1/8 w - - 0 1";
+        String black = "8/6k1/8/8/8/5K2/8/8 b - - 1 1";
+        move(game, 1, "g2f3", white, black);
+        move(game, 2, "g7f6", black, white);
+        move(game, 4, "g7f6", black, black);
+        var fifth = move(game, 5, "g2f3", white, black);
+        fifth.setWhiteMove(true);
+        moves.save(fifth);
+        var full = service.exportGame(game.getId(), run.getId(), 5).orElseThrow();
+        var result = service.exportGame(game.getId(), run.getId(), 5, Set.of(5, 2, 4)).orElseThrow();
+        assertEquals(full.positions().subList(1, 4), result.positions());
+        assertEquals(List.of(HistoryStatus.AVAILABLE, HistoryStatus.MISSING_HISTORY, HistoryStatus.INCONSISTENT_HISTORY),
+                result.positions().stream().map(r -> r.decision().root().previousMove().status()).toList());
+        var index = service.exportIndex(game.getId(), run.getId()).orElseThrow();
+        assertTrue(index.positions().get(2).issues().contains(IssueCode.MISSING_HISTORY));
+        assertTrue(index.positions().get(3).issues().contains(IssueCode.INCONSISTENT_HISTORY));
     }
 
     @Test
@@ -164,6 +224,7 @@ class DecisionProfileServiceTest {
         persistence.save(analysis, alternatives, null);
 
         var row = service.exportGame(game.getId(), run.getId(), 1).orElseThrow().positions().getFirst();
+        assertEquals(row, service.exportGame(game.getId(), run.getId(), 1, Set.of(60)).orElseThrow().positions().getFirst());
         var root = row.decision().root().lineAccess();
         assertEquals(8, root.files().size());
         var evidence = row.decision().candidateEvidence();

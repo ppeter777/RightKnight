@@ -16,7 +16,7 @@ import static com.github.bhlangonijr.chesslib.PieceType.*;
 import static dev.rightknight.analysis.DirectRelationEvents.Status.*;
 import static dev.rightknight.analysis.LineAccess.FileState.*;
 
-final class LineAccessCalculator {
+public final class LineAccessCalculator {
     record Line(String key, String direction, String reverseDirection, List<String> squares) {
         boolean supports(PieceType type) {
             return type == QUEEN || type == (direction.length() == 1 ? ROOK : BISHOP);
@@ -34,11 +34,9 @@ final class LineAccessCalculator {
         this.root = root;
         before = root == null ? Map.of() : Participant.bySquare(root.pieces());
         rootControls = controlsBefore(root);
-        if (root == null) {
-            position = Position.unavailable(MISSING_DATA);
-        } else if (root.schemaVersion() < 1 || root.schemaVersion() > 3 ||
-                root.pieces().entrySet().stream().anyMatch(e -> !e.getKey().equals(e.getValue().square()))) {
-            position = Position.unavailable(INCOMPATIBLE_DATA);
+        var status = rootStatus(root);
+        if (status != AVAILABLE) {
+            position = Position.unavailable(status);
         } else {
             var layouts = new LinkedHashMap<String, Layout>();
             for (var line : LINES) {
@@ -47,6 +45,15 @@ final class LineAccessCalculator {
             }
             position = new Position(AVAILABLE, rootControls == null ? MISSING_DATA : AVAILABLE, files(before.values()), Collections.unmodifiableMap(layouts));
         }
+    }
+
+    public static Status rootStatus(AttackSnapshot root) {
+        if (root == null) return MISSING_DATA;
+        if (root.schemaVersion() < 1 || root.schemaVersion() > 3 ||
+                root.pieces().entrySet().stream().anyMatch(e -> !e.getKey().equals(e.getValue().square()))) {
+            return INCOMPATIBLE_DATA;
+        }
+        return AVAILABLE;
     }
 
     LineAccess changes(AttackDelta delta, Map<String, PieceState> pieces, DiscoveredAttackEvents discovered,
