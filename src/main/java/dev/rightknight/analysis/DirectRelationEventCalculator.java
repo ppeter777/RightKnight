@@ -19,7 +19,7 @@ import static dev.rightknight.model.attack.AttackSnapshot.RelationKind.ATTACK;
 import static dev.rightknight.model.attack.AttackSnapshot.RelationKind.DEFENCE;
 
 public final class DirectRelationEventCalculator {
-    public static final String MODEL_VERSION = "direct-relation-events-v2";
+    public static final String MODEL_VERSION = "direct-relation-events-v3";
     private static final Pattern UCI = Pattern.compile("[a-h][1-8][a-h][1-8][qrbn]?");
 
     private record Incoming(String targetId, RelationKind kind) {}
@@ -46,29 +46,39 @@ public final class DirectRelationEventCalculator {
     public static final class Position {
         private final AttackSnapshot root;
         private final PinEvents.Position pins;
-        private final PinTactics tactics;
+        private final LegalPosition legal;
+        private final LineAccessCalculator lines;
 
         private Position(AttackSnapshot root, String fenBefore) {
             this.root = root;
             pins = PinEventCalculator.before(root);
-            tactics = new PinTactics(fenBefore, root);
+            legal = new LegalPosition(fenBefore, root);
+            lines = new LineAccessCalculator(root);
         }
+
+        public LineAccess.Position lines() { return lines.position; }
 
         public PinEvents.Position pins() { return pins; }
 
         public DirectRelationEvents calculate(String moveUci, AttackDelta delta) {
-            return events(moveUci, root, delta, pins, tactics);
+            return calculate(moveUci, delta, null);
+        }
+
+        public DirectRelationEvents calculate(String moveUci, AttackDelta delta, String pv) {
+            return events(moveUci, root, delta, pins, legal, lines, pv);
         }
     }
 
     private static DirectRelationEvents events(String moveUci, AttackSnapshot root, AttackDelta delta,
-                                              PinEvents.Position pins, PinTactics tactics) {
+                                              PinEvents.Position pins, LegalPosition legal,
+                                              LineAccessCalculator lines, String pv) {
         var status = inputStatus(moveUci, root, delta);
         if (status != Status.AVAILABLE) {
             return new DirectRelationEvents(moveUci, status, List.of(), List.of());
         }
 
         var after = delta.piecesAfter(root);
+        var branch = legal.branch(moveUci, after);
         var batteries = BatteryEventCalculator.positions(root, delta, after);
         var directTargets = new TreeSet<String>();
         for (var piece : delta.pieceChanges()) {
@@ -118,13 +128,15 @@ public final class DirectRelationEventCalculator {
         var threatStatus = threatsAvailable ? Status.AVAILABLE : Status.MISSING_DATA;
         var direct = DirectAttackIndex.from(root, delta);
         var discovered = new DiscoveredAttackEvents(discoveryStatus, discoveries);
+        var batteryEvents = BatteryEventCalculator.calculate(root, delta, after, batteries);
         return new DirectRelationEvents(moveUci, Status.AVAILABLE, root.calculatedKinds(), changes,
-                BatteryEventCalculator.calculate(root, delta, after, batteries), SquareControlEventCalculator.calculate(root, delta, after),
+                batteryEvents, SquareControlEventCalculator.calculate(root, delta, after),
                 new UndefendedPieceEvents(threatStatus, threats),
                 ValuableAttackEvents.calculate(root, delta, after), new MovedIntoAttackEvents(threatStatus, landings),
                 discovered, ForkEvents.calculate(root, direct, after, batteries),
                 CombinedAttackEvents.calculate(from, after, direct, discovered),
-                PinEventCalculator.changes(root, pins, tactics, delta, after, batteries));
+                PinEventCalculator.changes(root, pins, branch, delta, after, batteries),
+                lines.changes(delta, after, discovered, batteryEvents, branch, pv));
     }
 
     private static Map<Incoming, List<String>> incoming(List<Relation> relations) {

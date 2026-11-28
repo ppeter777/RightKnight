@@ -81,7 +81,7 @@ final class PinEventCalculator {
         return p.state().type() == KING ? null : ValuableAttackEvents.value(p.state().type());
     }
 
-    static PinEvents changes(AttackSnapshot root, Position before, PinTactics tactics, AttackDelta delta,
+    static PinEvents changes(AttackSnapshot root, Position before, LegalPosition.Branch legal, AttackDelta delta,
                              Map<String, PieceState> pieces, BatteryEventCalculator.Positions batteries) {
         if (before.status() != AVAILABLE) return PinEvents.unavailable(before.status());
         for (var change : delta.pieceChanges()) {
@@ -115,7 +115,7 @@ final class PinEventCalculator {
         }
         remaining.values().forEach(pin -> changes.add(new Change(Transition.CREATED, null, pin, null, null, null, null)));
         return new PinEvents(AVAILABLE, root.calculatedKinds().contains(ATTACK) ? AVAILABLE : MISSING_DATA,
-                batteries == null ? MISSING_DATA : AVAILABLE, changes, tactics.check(delta.moveUci(), root, before, pieces));
+                batteries == null ? MISSING_DATA : AVAILABLE, changes, PinTactics.check(legal, root, before, pieces));
     }
 
     private static Removal removal(Pin old, Map<String, PieceState> pieces) {

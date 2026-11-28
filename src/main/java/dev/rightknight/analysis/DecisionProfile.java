@@ -5,7 +5,7 @@ import java.util.List;
 /** Everything known about the choice before the current player acts. */
 public record DecisionProfile(String schemaVersion, RootPosition root, SourceRef source,
         ComplexityAssessment assessment, List<CandidateEvidence> candidateEvidence, List<DiagnosticIssue> issues) {
-    public static final String VERSION = "decision-profile-v2";
+    public static final String VERSION = "decision-profile-v3";
 
     public DecisionProfile {
         candidateEvidence = List.copyOf(candidateEvidence);
@@ -13,8 +13,9 @@ public record DecisionProfile(String schemaVersion, RootPosition root, SourceRef
     }
 
     public record RootPosition(long gameMoveId, int ply, int moveNumber, String fenBefore, String sideToMove,
-            PreviousMove previousMove, RootMetrics metrics, PinEvents.Position pins) {
+            PreviousMove previousMove, RootMetrics metrics, PinEvents.Position pins, LineAccess.Position lineAccess) {
         public RootPosition {
+            if (lineAccess == null) lineAccess = LineAccess.Position.unavailable(DirectRelationEvents.Status.MISSING_DATA);
             if (pins == null) pins = PinEvents.Position.unavailable(DirectRelationEvents.Status.MISSING_DATA);
         }
     }

@@ -61,7 +61,9 @@ public class DecisionProfileService {
             var graph = DirectRelationEventCalculator.at(analysis == null ? null : analysis.getAttackSnapshotBefore(),
                     move.getFenBefore());
             var decision = profile(gameId, run, move, previous, analysis, alternatives, topPvLimit, graph);
-            var played = played(move, analysis, graph);
+            var playedPv = alternatives.stream().filter(c -> Objects.equals(c.getMoveUci(), move.getUci()))
+                    .map(GameMoveAnalysisCandidateEntity::getPvUci).filter(Objects::nonNull).findFirst().orElse(null);
+            var played = played(move, analysis, graph, playedPv);
             rows.add(new DecisionDiagnosticRow(decision, played));
             if (analysis == null) missing++;
             if (decision.issues().stream().anyMatch(i -> i.code() == INVALID_INPUT)
@@ -72,7 +74,7 @@ public class DecisionProfileService {
         List<DiagnosticIssue> issues = new ArrayList<>();
         if (revision == null) issues.add(new DiagnosticIssue(UNKNOWN_VERSION, "exporterGitRevision", "Ревизия сборки не указана."));
         if (run.getCompletedAt() == null) issues.add(new DiagnosticIssue(UNFINISHED_RUN, "runCompletedAt", "Время завершения запуска отсутствует."));
-        var metadata = new ExportMetadata("decision-export-v2", Instant.now(), gameId, runId, run.getEngineName(),
+        var metadata = new ExportMetadata("decision-export-v3", Instant.now(), gameId, runId, run.getEngineName(),
                 run.getRequestedDepth(), run.getMultiPv(), run.getThreads(), run.getCreatedAt(), run.getCompletedAt(),
                 revision, DirectRelationEventCalculator.MODEL_VERSION, "ROOT_SIDE_TO_MOVE", topPvLimit,
                 ADVANTAGE_CP, POLICY, gameMoves.size(), rows.size(), rows.size() - missing, missing, invalid, issues);
@@ -86,7 +88,7 @@ public class DecisionProfileService {
         var history = previousMove(move, previous, issues);
         String side = sideToMove(move, issues);
         var root = new RootPosition(move.getId(), move.getPly(), move.getMoveNumber(), move.getFenBefore(),
-                side, history, metrics(analysis), graph.pins());
+                side, history, metrics(analysis), graph.pins(), graph.lines());
         if (analysis == null) {
             issues.add(new DiagnosticIssue(MISSING_MOVE_ANALYSIS, "assessment", "Для полухода " + move.getPly() + " нет анализа в выбранном запуске."));
             return new DecisionProfile(DecisionProfile.VERSION, root, new SourceRef(gameId, run.getId(), null, null, null),
@@ -119,7 +121,7 @@ public class DecisionProfileService {
                 var delta = candidate.getAttackDelta();
                 evidence.add(new CandidateEvidence(candidate.getId(), candidate.getPvRank(), candidate.getMoveUci(),
                         candidate.getPvUci(), candidate.getSelectiveDepth(), delta == null ? null : delta.schemaVersion(),
-                        graph.calculate(candidate.getMoveUci(), delta)));
+                        graph.calculate(candidate.getMoveUci(), delta, candidate.getPvUci())));
                 if (delta == null) issues.add(new DiagnosticIssue(UNKNOWN_VERSION, "candidateEvidence[" + i + "].attackDeltaSchemaVersion",
                         "Дельта графа кандидата не сохранена."));
             }
@@ -164,7 +166,7 @@ public class DecisionProfileService {
     }
 
     private PlayedObservation played(GameMoveEntity move, GameMoveAnalysisEntity a,
-                                     DirectRelationEventCalculator.Position graph) {
+                                     DirectRelationEventCalculator.Position graph, String pv) {
         List<DiagnosticIssue> issues = new ArrayList<>();
         var loss = a == null ? null : a.getLossCp();
         LossCategory category = LossCategory.UNKNOWN;
@@ -176,7 +178,7 @@ public class DecisionProfileService {
                 a == null ? null : a.getBestMateIn(), a == null ? null : a.getPlayedMoveEvalCp(),
                 a == null ? null : a.getPlayedMoveMateIn(), loss, category, move.getClockBeforeMs(), move.getClockAfterMs(),
                 move.getMoveTimeMs(), delta == null ? null : delta.schemaVersion(),
-                graph.calculate(move.getUci(), delta),
+                graph.calculate(move.getUci(), delta, pv),
                 a == null ? null : "STORED_MOVE_ANALYSIS", POLICY, issues);
     }
 }

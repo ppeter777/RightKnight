@@ -126,7 +126,7 @@ class DecisionProfileServiceTest {
         var report = service.exportGame(game.getId(), run.getId(), 1).orElseThrow();
         var row = report.positions().getFirst();
         var decision = row.decision();
-        assertEquals("decision-export-v2", report.metadata().exportSchemaVersion());
+        assertEquals("decision-export-v3", report.metadata().exportSchemaVersion());
         assertEquals(DecisionProfile.VERSION, decision.schemaVersion());
         assertEquals(DirectRelationEventCalculator.MODEL_VERSION, report.metadata().eventRulesVersion());
         assertEquals(3, decision.root().pins().pins().size());
@@ -145,6 +145,35 @@ class DecisionProfileServiceTest {
         var historical = service.exportGame(game.getId(), run.getId(), 1).orElseThrow().positions().getFirst();
         assertEquals(decision, historical.decision());
         assertEquals(DirectRelationEvents.Status.MISSING_DATA, historical.played().playedEvents().pins().status());
+    }
+
+    @Test
+    void game55ExportsEverySavedPvFromOneRootAndMatchesThePlayedCapture() {
+        var game = new GameEntity();
+        game.setId(UUID.randomUUID().toString());
+        games.save(game);
+        var move = move(game, 60, "e6d5", "3r4/1b2k3/p1p1ppp1/3R3p/1PRP3P/5P2/1PN3P1/6K1 b - - 0 30", null);
+        var run = run(game);
+        var analysis = new GameMoveAnalysisEntity();
+        analysis.setGameAnalysis(run);
+        analysis.setGameMove(move);
+        var pvs = List.of("c6d5 c4c7 d8d7", "e6d5 c4c3 e7d6 c2e1 d8b8 e1d3 b7c8",
+                "d8d5 c2e3", "d8g8 d5a5", "d8b8 d5a5");
+        var alternatives = new ArrayList<EngineCandidate>();
+        for (int i = 0; i < pvs.size(); i++) alternatives.add(candidate(i + 1, pvs.get(i), 10 - i));
+        persistence.save(analysis, alternatives, null);
+
+        var row = service.exportGame(game.getId(), run.getId(), 1).orElseThrow().positions().getFirst();
+        var root = row.decision().root().lineAccess();
+        assertEquals(8, root.files().size());
+        var evidence = row.decision().candidateEvidence();
+        assertEquals(5, evidence.size());
+        assertTrue(evidence.stream().allMatch(c -> c.events().lineAccess().uses().savedPv().status()
+                == DirectRelationEvents.Status.AVAILABLE));
+        assertEquals(evidence.get(1).events().lineAccess(), row.played().playedEvents().lineAccess());
+        var transfer = row.played().playedEvents().lineAccess().uses().savedPv().witnesses().stream()
+                .filter(w -> w.move().uci().equals("b7c8")).findFirst().orElseThrow();
+        assertEquals(3, transfer.sideMoves());
     }
 
     private GameAnalysisEntity run(GameEntity game) {
